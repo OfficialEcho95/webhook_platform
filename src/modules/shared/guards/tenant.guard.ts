@@ -3,14 +3,24 @@ import {
   CanActivate,
   ExecutionContext,
   ForbiddenException,
+  UnauthorizedException,
 } from '@nestjs/common';
 import { Reflector } from '@nestjs/core';
 import { IS_PUBLIC_KEY } from '../decorators/public.decorators';
 import { SKIP_TENANT_KEY } from '../decorators/skip-tenant.decorator';
+import { AuthenticatedRequest } from '../decorators/apikey.decorator';
+import { UserEntity } from '../../users/user.entity';
+import { InjectRepository } from '@nestjs/typeorm';
+import { Repository } from 'typeorm';
+import { TenantService } from 'src/modules/tenants/tenant.service';
+
 
 @Injectable()
 export class TenantGuard implements CanActivate {
-  constructor(private readonly reflector: Reflector) {}
+  constructor(
+    private readonly reflector: Reflector,
+    private tenantService: TenantService,
+  ) { }
 
   async canActivate(context: ExecutionContext): Promise<boolean> {
     // allow public routes
@@ -28,11 +38,17 @@ export class TenantGuard implements CanActivate {
       return true;
     }
 
-    const request = context.switchToHttp().getRequest();
+    const request = context.switchToHttp().getRequest<AuthenticatedRequest>();
 
-    // 🧠 CRITICAL: identity MUST already exist from ApiKeyGuard
-    const tenant = request.tenant;
-    const plan = request.plan;
+    // CRITICAL: identity MUST already exist from ApiKeyGuard
+    const authenticatedUser = request.user;
+    const tenant = request.context?.tenant;
+    
+    if (!authenticatedUser) {
+      throw new UnauthorizedException(
+        'Authenticated user not found',
+      );
+    }
 
     if (!tenant) {
       throw new ForbiddenException(
@@ -44,9 +60,10 @@ export class TenantGuard implements CanActivate {
       throw new ForbiddenException('Tenant account is inactive or suspended');
     }
 
-    // yet to be implemented, but we can also check if the tenant's plan is still valid (e.g. not expired) here as well
-    if (!plan) {
-      throw new ForbiddenException('Tenant plan not found');
+    const isMember = await this.tenantService.isMemberOfTenant(
+      authenticatedUser.id, tenant.id);
+      if (!isMember) {
+      throw new ForbiddenException('User does not belong to this tenant');
     }
 
     return true;

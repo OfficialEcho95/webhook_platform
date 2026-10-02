@@ -4,7 +4,8 @@ export type EventCategory =
   | 'billing'
   | 'invitation'
   | 'auth'
-  | 'webhook'
+  | 'destination'
+  | 'delivery'
   | 'system'
   | 'security';
 

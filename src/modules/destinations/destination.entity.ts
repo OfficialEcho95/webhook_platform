@@ -8,7 +8,7 @@ import {
 } from 'typeorm';
 
 @Entity('destinations')
-@Index(['tenantId', 'eventType'])
+@Index(['tenantId'])
 export class Destination {
   @PrimaryGeneratedColumn()
   id: number;
@@ -20,16 +20,20 @@ export class Destination {
 
   /* Subscription */
 
-  @Column()
-  eventType: string;
+  @Column({type: 'json'})
+  eventTypes: string[];
+
+  /* display */
+  @Column({ nullable: true })
+  name: string;
 
   /* Target */
 
   @Column()
   url: string;
 
-  @Column({ nullable: true })
-  secret?: string;
+  @Column() //generated automatically if not provided
+  secret: string;
 
   @Column({ type: 'json', nullable: true })
   headers?: Record<string, string>;
@@ -46,6 +50,9 @@ export class Destination {
 
   @Column({ default: true })
   isActive: boolean;
+
+  @Column({type: 'timestamp', nullable: true })
+  pausedAt?: Date;
 
   @CreateDateColumn()
   createdAt: Date;

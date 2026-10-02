@@ -1,14 +1,21 @@
 import { Injectable, NotFoundException } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import { Repository } from 'typeorm';
+import { In, Repository } from 'typeorm';
 import { Delivery, DeliveryStatus } from './delivery.entity';
 import { Destination } from '../destinations/destination.entity';
+import { Queue } from 'bullmq';
+import { InjectQueue } from '@nestjs/bullmq';
 
 @Injectable()
 export class DeliveryService {
   constructor(
     @InjectRepository(Delivery)
     private readonly deliveryRepo: Repository<Delivery>,
+
+    @InjectRepository(Destination)
+    private readonly destinationRepo: Repository<Destination>,
+
+    @InjectQueue('delivery-queue') private readonly deliveryQueue: Queue,
   ) { }
 
   /**
@@ -16,6 +23,16 @@ export class DeliveryService {
    * Called ONLY by EventFanoutService
    */
   async create(eventId: string, destinationId: number): Promise<Delivery> {
+    const destination = await this.destinationRepo.findOne({
+      where: { id: destinationId },
+    });
+
+    if (!destination) {
+      throw new NotFoundException(
+        `Destination not found: ${destinationId}`,
+      );
+    }
+
     const delivery = this.deliveryRepo.create({
       eventId,
       destinationId,
@@ -23,7 +40,24 @@ export class DeliveryService {
       attemptCount: 0,
     });
 
-    return this.deliveryRepo.save(delivery);
+    const savedDelivery = await this.deliveryRepo.save(delivery);
+
+    await this.deliveryQueue.add('deliver-webhook',
+      { deliveryId: savedDelivery.id },
+      {
+        attempts: destination.maxRetries,
+        backoff: {
+          type: 'exponential',
+          delay: 1000,
+        },
+        removeOnComplete: 1000,
+        removeOnFail: 5000,
+      },
+    );
+
+    console.log(`Enqueued delivery ${savedDelivery.id} for event ${eventId} to destination ${destinationId}`);
+
+    return savedDelivery;
   }
 
   /**
@@ -48,7 +82,10 @@ export class DeliveryService {
     await this.deliveryRepo.update(
       {
         id: deliveryId,
-        status: DeliveryStatus.PENDING,
+        status: In([ // only allow transition to IN_PROGRESS if currently PENDING or RETRYING
+          DeliveryStatus.PENDING,
+          DeliveryStatus.RETRYING,
+        ]),
       },
       {
         status: DeliveryStatus.IN_PROGRESS,
@@ -81,23 +118,39 @@ export class DeliveryService {
   async markFailure(params: {
     deliveryId: number;
     errorMessage?: string;
-    destination: Destination;
+    attemptNumber: number;
+    maxAttempts: number;
   }): Promise<Delivery> {
-    const delivery = await this.getById(params.deliveryId);
 
-    delivery.attemptCount += 1;
-    delivery.lastAttemptAt = new Date();
-    delivery.errorMessage = params.errorMessage;
+    const delivery =
+      await this.getById(params.deliveryId);
 
-    const maxRetries = params.destination.maxRetries;
+    delivery.attemptCount =
+      params.attemptNumber;
 
-    if (delivery.attemptCount >= maxRetries) {
-      delivery.status = DeliveryStatus.DEAD_LETTER;
-      delivery.deadLetterAt = new Date();
+    delivery.lastAttemptAt =
+      new Date();
+
+    delivery.errorMessage =
+      params.errorMessage;
+
+    if (
+      params.attemptNumber >=
+      params.maxAttempts
+    ) {
+      delivery.status =
+        DeliveryStatus.DEAD_LETTER;
+
+      delivery.deadLetterAt =
+        new Date();
+
       delivery.deadLetterReason =
-        params.errorMessage ?? 'Max retries exceeded';
+        params.errorMessage ??
+        'Maximum delivery attempts exceeded';
+
     } else {
-      delivery.status = DeliveryStatus.RETRYING;
+      delivery.status =
+        DeliveryStatus.RETRYING;
     }
 
     return this.deliveryRepo.save(delivery);

@@ -27,3 +27,4 @@ import { ApiKeyModule } from '../api-keys/api-key.module';
     exports: [TenantService,], // 🔑 used by PaymentModule
 })
 export class TenantModule { }
+ 

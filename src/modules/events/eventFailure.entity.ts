@@ -1,4 +1,15 @@
-import { Column, CreateDateColumn, Entity, PrimaryGeneratedColumn } from "typeorm";
+import {
+  Column, CreateDateColumn,
+  Entity, PrimaryGeneratedColumn
+} from "typeorm";
+
+export enum EventFailureStatus {
+  PENDING = 'pending',
+  RETRYING = 'retrying',
+  FAILED = 'failed',
+  REPLAYED = 'replayed',
+  DEAD_LETTER = 'dead_letter',
+}
 
 @Entity('event_failures')
 export class EventFailure {
@@ -20,12 +31,6 @@ export class EventFailure {
   @Column()
   reason: string;
 
-  @Column({ default: false })
-  replayed: boolean;
-
   @CreateDateColumn()
   failedAt: Date;
-
-  @Column({ type: 'timestamp', nullable: true })
-  replayedAt?: Date;
 }

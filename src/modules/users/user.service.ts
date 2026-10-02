@@ -6,7 +6,8 @@ import { Repository } from 'typeorm';
 @Injectable()
 export class UserService {
     constructor(
-        @InjectRepository(UserEntity) private readonly userRepository: Repository<UserEntity>
+        @InjectRepository(UserEntity) 
+        private readonly userRepository: Repository<UserEntity>
     ) { }
 
     findByEmail(email: string) {
@@ -46,5 +47,7 @@ export class UserService {
         user.currentTenantId = tenantId;
         await this.userRepository.save(user);
     }
+
+    
 
 }

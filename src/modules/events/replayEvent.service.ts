@@ -8,7 +8,7 @@ export class EventFailureService {
   constructor(
     @InjectRepository(EventFailure)
     private readonly failureRepo: Repository<EventFailure>,
-  ) {}
+  ) { }
 
   async recordFailure(input: {
     eventId: string;
@@ -16,19 +16,9 @@ export class EventFailureService {
     eventType: string;
     payload: Record<string, any>;
     reason: string;
-  }) {
+  }): Promise<EventFailure> {
     return this.failureRepo.save(
-      this.failureRepo.create({
-        ...input,
-        replayed: false,
-      }),
+      this.failureRepo.create(input),
     );
-  }
-
-  async markReplayed(id: number) {
-    await this.failureRepo.update(id, {
-      replayed: true,
-      replayedAt: new Date(),
-    });
   }
 }

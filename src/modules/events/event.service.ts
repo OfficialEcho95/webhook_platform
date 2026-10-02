@@ -1,14 +1,17 @@
-import { Injectable, Logger } from '@nestjs/common';
+import { Injectable, Logger, NotFoundException } from '@nestjs/common';
 import { EventRepository } from './event.repository';
 import { EventEntity } from './event.entity';
 import { v4 as uuidv4 } from 'uuid';
 import { EventFanoutService } from './event.event-fanout.service';
 import { EVENT_REGISTRY } from "../events/event.registry";
-import { EventFailure } from './eventFailure.entity';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
 import { Queue } from 'bullmq';
 import { InjectQueue } from '@nestjs/bullmq';
+import { Delivery } from '../deliveries/delivery.entity';
+import { DeliveryStatus } from '../deliveries/delivery.entity';
+import { DestinationService } from '../destinations/destination.service';
+
 
 @Injectable()
 export class EventService {
@@ -17,9 +20,9 @@ export class EventService {
     constructor(
         private readonly eventRepo: EventRepository,
         private readonly eventFanoutService: EventFanoutService,
-        @InjectRepository(EventFailure)
-        private readonly eventFailureRepo: Repository<EventFailure>,
-        @InjectQueue('event-replay') private readonly replayQueue: Queue,
+        @InjectRepository(Delivery) private readonly deliveryRepo: Repository<Delivery>,
+        @InjectQueue('delivery-queue') private readonly webhookQueue: Queue,
+        private readonly destinationService: DestinationService,
     ) { }
 
     async logEvent(
@@ -30,7 +33,8 @@ export class EventService {
         options?: {
             correlationId?: string;
             idempotencyKey?: string;
-            metadata?: Record<string, any>
+            metadata?: Record<string, any>;
+            destinationIds?: number[];
         }
     ): Promise<EventEntity> {
         // ensure event type exists in registry
@@ -72,17 +76,38 @@ export class EventService {
         });
 
         await this.eventRepo.save(event);
-        this.logger.log(`Event logged: ${eventType} | Tenant: ${tenantId} | Actor: ${actorId}`);
+        // this.logger.log(`Event logged: ${eventType} | Tenant: ${tenantId} | Actor: ${actorId}`);
 
         // if webhookEnabled, trigger fanout (async, don't await)
+        // if (eventDef.webhookEnabled) {
+        //     try {
+        //         await this.eventFanoutService.fanout(event, []);
+        //         event.fanoutCompleted = true;
+        //         await this.eventRepo.save(event);
+        //         this.logger.log(`Event fanout completed: ${event.id}`);
+        //     } catch (err: any) {
+        //         this.logger.error(`Failed to fan-out event ${event.id}: ${err.message}`);
+        //     }
+        // }
+
+        //this is for the seeder, the main production is above
         if (eventDef.webhookEnabled) {
             try {
-                await this.eventFanoutService.fanout(event);
+                await this.eventFanoutService.fanout(
+                    event,
+                    options?.metadata?.destinationIds ?? [],
+                );
+
                 event.fanoutCompleted = true;
                 await this.eventRepo.save(event);
-                this.logger.log(`Event fanout completed: ${event.id}`);
+
+                this.logger.log(
+                    `Event fanout completed: ${event.id}`,
+                );
             } catch (err: any) {
-                this.logger.error(`Failed to fan-out event ${event.id}: ${err.message}`);
+                this.logger.error(
+                    `Failed to fan-out event ${event.id}: ${err.message}`,
+                );
             }
         }
         return event;
@@ -90,15 +115,19 @@ export class EventService {
 
 
     async enqueueReplayBatch(limit = 100) {
-        const failures = await this.eventFailureRepo.find({
-            where: { replayed: false },
+        const deliveries = await this.deliveryRepo.find({
+            where: { status: DeliveryStatus.DEAD_LETTER },
             take: limit,
         });
 
-        for (const failure of failures) {
-            await this.replayQueue.add('replay-failure', {
-                failureId: failure.id,
-            });
+        for (const delivery of deliveries) {
+            await this.webhookQueue.add(
+                'send-webhook',
+                { deliveryId: delivery.id },
+                {
+                    jobId: `replay:${delivery.id}`,
+                },
+            );
         }
     }
 
@@ -123,6 +152,36 @@ export class EventService {
             throw new Error(`Event not found: ${eventId}`);
         }
         return event;
+    }
+
+
+    async testDestination(
+        tenantId: number,
+        destinationId: number,
+    ): Promise<EventEntity> {
+        const destination = await this.destinationService.findById(
+            tenantId,
+            destinationId,
+        );
+
+        if (!destination) {
+            throw new NotFoundException('Destination not found');
+        }
+
+        return this.logEvent(
+            tenantId,
+            'TEST.WEBHOOK',
+            {
+                destinationId: String(destinationId),
+                tenantId: String(tenantId),
+            },
+            undefined,
+            {
+                destinationIds: [destinationId],
+                correlationId: `test-webhook-${destinationId}`,
+                idempotencyKey: `test-webhook-${destinationId}`,
+            },
+        );
     }
 
 }

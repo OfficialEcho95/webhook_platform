@@ -3,8 +3,7 @@ import { AppController } from './app.controller';
 import { AppService } from './app.service';
 import { ConfigModule, ConfigService } from '@nestjs/config';
 import { TypeOrmModule } from '@nestjs/typeorm';
-import { RedisModule } from 'redis.module';
-import { WebhookModule } from '../modules/webhooks/webhook.module';
+import { RedisModule } from '../../redis.module';
 import { APP_GUARD } from '@nestjs/core';
 import { AuthGuard } from '../modules/shared/guards/auth.guard';
 import { RolesGuard } from '../modules/shared/guards/roles.guard';
@@ -13,10 +12,24 @@ import { AuthModule } from '../modules/auth/auth.module';
 import { TenantModule } from 'src/modules/tenants/tenant.module';
 import { UserModule } from 'src/modules/users/user.module';
 import { EventEmitterModule } from '@nestjs/event-emitter';
+import { ScheduleModule } from "@nestjs/schedule";
+import { BullModule } from '@nestjs/bullmq';
+import { ApiKeyGuard } from 'src/modules/shared/guards/api-keys.guard';
+import { ApiKeyModule } from 'src/modules/api-keys/api-key.module';
+import { DeliveryModule } from 'src/modules/deliveries/delivery.module';
+import { RateLimitInterceptor }  from 'src/modules/shared/guards/rateInterceptor';
+import { DestinationModule } from 'src/modules/destinations/destination.module';
+import { EventModule } from 'src/modules/events/event.module';
 
 
 @Module({
   imports: [
+    BullModule.forRoot({
+      connection: {
+        host: process.env.REDIS_HOST || 'localhost',
+        port: process.env.REDIS_PORT ? Number(process.env.REDIS_PORT) : 6379,
+      }
+    }),
     ConfigModule.forRoot({
       isGlobal: true,
     }),
@@ -25,8 +38,12 @@ import { EventEmitterModule } from '@nestjs/event-emitter';
       delimiter: '.',
     }), // Initializes the event system/bus
     RedisModule,
+    EventModule,
+    DestinationModule,
+    ApiKeyModule,
+    DeliveryModule, AuthModule, TenantModule, UserModule,
     TypeOrmModule.forRootAsync({
-      imports: [ConfigModule, AuthModule, TenantModule, UserModule],
+      imports: [ConfigModule,],
       inject: [ConfigService],
       useFactory: (config: ConfigService) => ({
         type: 'mysql',
@@ -37,16 +54,18 @@ import { EventEmitterModule } from '@nestjs/event-emitter';
         database: config.get<string>('DB_NAME'),
         autoLoadEntities: true,
         synchronize: false,
-        logging: true
+        logging: false,
       })
 
     }),
-    WebhookModule,
+    ScheduleModule.forRoot(),
   ],
   controllers: [AppController],
   providers: [AppService,
     { provide: APP_GUARD, useClass: AuthGuard },
+    { provide: APP_GUARD, useClass: ApiKeyGuard },
     { provide: APP_GUARD, useClass: TenantGuard },
+    { provide: APP_GUARD, useClass: RateLimitInterceptor },
   ],
 })
 export class AppModule { }

@@ -328,10 +328,10 @@ export const EVENT_REGISTRY: Record<
    * ======================================================
    */
 
-  'WEBHOOK.DELIVERY_SUCCEEDED': {
+  'DELIVERY.SUCCEEDED': {
     version: 1,
 
-    category: 'webhook',
+    category: 'delivery',
 
     replayable: false,
 
@@ -348,10 +348,10 @@ export const EVENT_REGISTRY: Record<
     },
   },
 
-  'WEBHOOK.DELIVERY_FAILED': {
+  'DELIVERY.FAILED': {
     version: 1,
 
-    category: 'webhook',
+    category: 'delivery',
 
     replayable: false,
 
@@ -413,4 +413,192 @@ export const EVENT_REGISTRY: Record<
       );
     },
   },
+
+  /**
+ * ======================================================
+ * DESTINATION EVENTS
+ * ======================================================
+ */
+
+'DESTINATION.CREATED': {
+  version: 1,
+
+  category: 'destination',
+
+  replayable: true,
+
+  webhookEnabled: true,
+
+  description:
+    'Triggered when a new destination is created.',
+
+  validate(payload) {
+    return (
+      typeof payload.destinationId === 'number' &&
+      typeof payload.tenantId === 'number'
+    );
+  },
+},
+
+'DESTINATION.UPDATED': {
+  version: 1,
+
+  category: 'destination',
+
+  replayable: true,
+
+  webhookEnabled: true,
+
+  description:
+    'Triggered when a destination configuration is updated.',
+
+  validate(payload) {
+    return (
+      typeof payload.destinationId === 'number' &&
+      typeof payload.tenantId === 'number' &&
+      Array.isArray(payload.fields)
+    );
+  },
+},
+
+'DESTINATION.PAUSED': {
+  version: 1,
+
+  category: 'destination',
+
+  replayable: true,
+
+  webhookEnabled: true,
+
+  description:
+    'Triggered when a destination is temporarily paused.',
+
+  validate(payload) {
+    return (
+      typeof payload.destinationId === 'number' &&
+      typeof payload.tenantId === 'number'
+    );
+  },
+},
+
+'DESTINATION.RESUMED': {
+  version: 1,
+
+  category: 'destination',
+
+  replayable: true,
+
+  webhookEnabled: true,
+
+  description:
+    'Triggered when a paused destination resumes receiving events.',
+
+  validate(payload) {
+    return (
+      typeof payload.destinationId === 'number' &&
+      typeof payload.tenantId === 'number'
+    );
+  },
+},
+
+'TEST.WEBHOOK': {
+  version: 1,
+
+  category: 'destination',
+
+  replayable: true,
+
+  webhookEnabled: true,
+
+  description:
+    'Triggers webhook',
+
+  validate(payload) {
+    return (
+      typeof payload.destinationId === 'string' &&
+      typeof payload.tenantId === 'string'
+    );
+  },
+},
+
+
+'DESTINATION.DISABLED': {
+  version: 1,
+
+  category: 'destination',
+
+  replayable: true,
+
+  webhookEnabled: true,
+
+  description:
+    'Triggered when a destination is permanently disabled.',
+
+  validate(payload) {
+    return (
+      typeof payload.destinationId === 'number' &&
+      typeof payload.tenantId === 'number'
+    );
+  },
+},
+
+'DESTINATION.DELETED': {
+  version: 1,
+
+  category: 'destination',
+
+  replayable: true,
+
+  webhookEnabled: true,
+
+  description:
+    'Triggered when a destination is deleted.',
+
+  validate(payload) {
+    return (
+      typeof payload.destinationId === 'number' &&
+      typeof payload.tenantId === 'number'
+    );
+  },
+},
+
+'DESTINATION.SECRET_ROTATED': {
+  version: 1,
+
+  category: 'destination',
+
+  replayable: true,
+
+  webhookEnabled: false,
+
+  description:
+    'Triggered when a destination secret is regenerated.',
+
+  validate(payload) {
+    return (
+      typeof payload.destinationId === 'number' &&
+      typeof payload.tenantId === 'number'
+    );
+  },
+},
+
+'DESTINATION.TEST_SENT': {
+  version: 1,
+
+  category: 'destination',
+
+  replayable: false,
+
+  webhookEnabled: false,
+
+  description:
+    'Triggered after a test webhook is sent to a destination.',
+
+  validate(payload) {
+    return (
+      typeof payload.destinationId === 'number' &&
+      typeof payload.tenantId === 'number'
+    );
+  },
+},
 };

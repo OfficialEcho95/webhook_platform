@@ -1,6 +1,6 @@
 import { Injectable, Logger, BadRequestException, NotFoundException, UnauthorizedException } from '@nestjs/common';
 import { Repository } from 'typeorm';
-import { ApiKey } from './api-key.entity';
+import { ApiKey, ApiKeyType } from './api-key.entity';
 import { InjectRepository } from '@nestjs/typeorm';
 import { createHash, randomBytes } from 'crypto';
 import { RedisServer } from 'redisServer';
@@ -21,8 +21,7 @@ export class ApiKeyService {
   private readonly logger = new Logger(ApiKeyService.name);
 
   constructor(
-    @InjectRepository(ApiKey)
-    private readonly apiKeyRepo: Repository<ApiKey>,
+    @InjectRepository(ApiKey) private apiKeyRepo: Repository<ApiKey>,
     private readonly redisServer: RedisServer,
   ) { }
 
@@ -31,7 +30,7 @@ export class ApiKeyService {
   }
 
   async createTestAPIkey(tenantId: number): Promise<{ apiKey: ApiKey; rawKey: string }> {
-    const rawKey = `TEST_${randomBytes(32).toString('hex')}`;
+    const rawKey = `sk_test_${randomBytes(32).toString('hex')}`;
     const hashedKey = this.hashKey(rawKey);
 
     const key = this.apiKeyRepo.create({
@@ -39,6 +38,7 @@ export class ApiKeyService {
       key: hashedKey,
       description: 'Test API Key (Limited to 4 requests/day)',
       active: true,
+      type: ApiKeyType.TEST,
     });
 
     const savedKey = await this.apiKeyRepo.save(key);
@@ -58,6 +58,7 @@ export class ApiKeyService {
       key: hashedKey,
       description,
       active: true,
+      type: ApiKeyType.LIVE,
     });
 
     const savedKey = await this.apiKeyRepo.save(apiKey);
@@ -96,6 +97,8 @@ export class ApiKeyService {
       relations: ['tenantEntity'],
     });
 
+    console.log('resolveApiKey: apiKey found:', !!apiKey);
+
     if (!apiKey) {
       throw new UnauthorizedException('Invalid API Key');
     }
@@ -103,8 +106,29 @@ export class ApiKeyService {
     return apiKey;
   }
 
-  async revokeApiKey(apiKeyId: number): Promise<void> {
-    const result = await this.apiKeyRepo.update(apiKeyId, {
+
+  async revokeTestApiKey(tenantId: number): Promise<void> {
+    const testKey = await this.apiKeyRepo.findOne({
+      where: {
+        tenantId,
+        type: ApiKeyType.TEST,
+        active: true,
+        description: 'Test API Key (Limited to 4 requests/day)',
+      },
+    });
+
+    if (!testKey) {
+      return;
+    }
+
+    testKey.active = false;
+    testKey.revokedAt = new Date();
+
+    await this.apiKeyRepo.save(testKey);
+  }
+
+  async revokeApiKey(tenantId: number): Promise<void> {
+    const result = await this.apiKeyRepo.update({ tenantId, active: true }, {
       active: false,
       revokedAt: new Date(),
     });
@@ -113,8 +137,7 @@ export class ApiKeyService {
     if (!result.affected) {
       throw new NotFoundException('API key not found');
     }
-
-    this.logger.log(`Revoked API key: ${apiKeyId}`);
+    this.logger.log(`Revoked API key for tenant ${tenantId}`);
   }
 
   async revokeTenantKeys(tenantId: number): Promise<void> {
@@ -131,5 +154,58 @@ export class ApiKeyService {
 
   async getTenantKeys(tenantId: number): Promise<ApiKey[]> {
     return this.apiKeyRepo.find({ where: { tenantId } });
+  }
+
+
+  async rotateApiKey(tenantId: number): Promise<{
+    message: string;
+    rawKey: string;
+    apiKey: ApiKey;
+  }> {
+    // 1. Find the current active LIVE API key
+    const currentKey = await this.apiKeyRepo.findOne({
+      where: {
+        tenantId,
+        type: ApiKeyType.LIVE,
+        active: true,
+      },
+    });
+
+    console.log("------ Rotating API Key ---");
+    console.log('Rotating API key for tenant:', tenantId);
+    console.log('Current active API key:', currentKey);   
+
+    // 2. Revoke the current key
+    if (currentKey) {
+      currentKey.active = false;
+      currentKey.revokedAt = new Date();
+
+      await this.apiKeyRepo.save(currentKey);
+    }
+
+    // 3. Generate a completely new API key
+    const rawKey = `sk_live_${randomBytes(32).toString('hex')}`;
+
+    // 4. Hash the new key before storing it
+    const hashedKey = this.hashKey(rawKey);
+
+    // 5. Create the new database record
+    const newApiKey = this.apiKeyRepo.create({
+      tenantId,
+      key: hashedKey,
+      type: ApiKeyType.LIVE,
+      active: true,
+      description: 'Rotated live API key',
+    });
+
+    // 6. Save the hashed key
+    const savedKey = await this.apiKeyRepo.save(newApiKey);
+
+    // 7. Return the raw key ONCE
+    return {
+      message: 'API key rotated successfully',
+      rawKey,
+      apiKey: savedKey,
+    };
   }
 }

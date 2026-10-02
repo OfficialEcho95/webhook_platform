@@ -34,7 +34,7 @@ async function startRedisServer() {
 async function bootstrap() {
   await startRedisServer();
 
-  const app = await NestFactory.create(AppModule);
+  const app = await NestFactory.create(AppModule, { rawBody: true });
 
   app.use(
     bodyParser.json({

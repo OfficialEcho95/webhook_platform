@@ -2,23 +2,40 @@ import {
     BadRequestException, CallHandler,
     ExecutionContext, Injectable, NestInterceptor
 } from "@nestjs/common";
+import { Reflector } from "@nestjs/core";
 import { RedisServer } from "redisServer";
 import { TenantPlan } from "../../../modules/tenants/tenant.entity";
+import { AuthenticatedRequest } from "../decorators/apikey.decorator";
+import { SKIP_RATE_LIMIT } from "../decorators/skip-rate-limit.decorator";
 
 const PLAN_LIMITS = {
-    [TenantPlan.FREE]: 4,         // test/free limit
-    [TenantPlan.PRO]: 5000,       // Professional limit
-    [TenantPlan.ENTERPRISE]: -1,  // -1 represents "Unlimited"
+    [TenantPlan.FREE]: 4,
+    [TenantPlan.PRO]: 5000,
+    [TenantPlan.ENTERPRISE]: -1,
 };
 
 @Injectable()
 export class RateLimitInterceptor implements NestInterceptor {
-    constructor(private readonly redis: RedisServer) { }
+    constructor(
+        private readonly redis: RedisServer,
+        private readonly reflector: Reflector
+    ) { }
 
     async intercept(context: ExecutionContext, next: CallHandler) {
-        const req = context.switchToHttp().getRequest();
+        const skip = this.reflector.getAllAndOverride<boolean>(
+            SKIP_RATE_LIMIT, [
+            context.getHandler(),
+            context.getClass()
+        ]);
+        if (skip) {
+            return next.handle();
+        }
+        const req = context.switchToHttp().getRequest<AuthenticatedRequest>();
 
         const ctx = req.context; // from guard
+        if (ctx?.plan === undefined || ctx?.apiKey === undefined) {
+            throw new BadRequestException('Tenant plan or API key is missing in request context');
+        }
         const apiKeyId = ctx.apiKey.id;
         const plan = ctx.plan;
 
@@ -27,7 +44,6 @@ export class RateLimitInterceptor implements NestInterceptor {
         if (limit !== -1) {
             await this.check(apiKeyId, limit);
         }
-
         return next.handle();
     }
 

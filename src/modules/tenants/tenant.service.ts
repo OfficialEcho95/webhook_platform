@@ -83,14 +83,13 @@ export class TenantService {
         });
 
         // 5. Audit Logging
-        await this.eventService.logEvent(savedTenant.id, 'TENANT.CREATED', { name: savedTenant.name }, ownerId);
+        await this.eventService.logEvent(savedTenant.id, 'TENANT.CREATED', { name: savedTenant.name, tenantId: savedTenant.id, ownerId }, ownerId);
 
         // 6. Queue Background Tasks (e.g., onboarding emails, analytics setup)
         const queuedTenantCreation = await this.queueTenant.queueTenantCreation(
             savedTenant.id, ownerId, 'emmanuelchukwu1968@gmail.com',
             'Your company tenant has been successfully created. Welcome aboard!'
         );
-        console.log('Tenant creation event queued:', queuedTenantCreation);
         return savedTenant;
     }
 
@@ -152,8 +151,32 @@ export class TenantService {
         return tenant.subscriptionExpiry.getTime() > Date.now();
     }
 
-    async findMembersOfTenant(tenantId: number) {
-        const tenant = await this.tenantRepository.findOne({ where: { id: tenantId }, relations: ['users'] });
+    async isMemberOfTenant(
+        userId: number,
+        tenantId: number,
+    ): Promise<boolean> {
+        const user = await this.userRepository.findOne({
+            where: {
+                id: userId,
+                currentTenantId: tenantId,
+            },
+        });
+
+        console.log({
+            userId,
+            tenantId,
+            foundUserId: user?.id,
+            foundCurrentTenantId: user?.currentTenantId,
+        });
+
+        return !!user;
+    }
+
+    async findMembersOfTenant(tenantId: number): Promise<UserEntity[]> {
+        const tenant = await this.tenantRepository.findOne({
+            where: { id: tenantId, }, relations: ['users']
+        });
+        console.log('tenant:', tenant);
         if (!tenant) {
             throw new NotFoundException('Tenant not found');
         }
@@ -229,7 +252,7 @@ export class TenantService {
     }
 
     // the controller for this method is in the tenant subscription file
-    async upgradeTenantPlan(tenantId: number, newPlan: TenantPlan): Promise<{ message: string, updatedPlan: TenantEntity }> {
+    async upgradeTenantPlan(tenantId: number, newPlan: TenantPlan): Promise<{ message: string, updatedPlan: TenantEntity, apikey: any }> {
         const tenant = await this.tenantRepository.findOne({ where: { id: tenantId } });
         if (!tenant) {
             throw new NotFoundException('Tenant not found');
@@ -250,10 +273,12 @@ export class TenantService {
         tenant.subscriptionExpiry.setFullYear(
             tenant.subscriptionExpiry.getFullYear() + 1,
         );
+
+        await this.apikey.revokeTestApiKey(tenantId);
         // api key creation will be added here upon successful payment verification
-        await this.apikey.createApiKey(tenant.id, `API key for ${newPlan} plan`);
+        const key = await this.apikey.createApiKey(tenant.id, `API key for ${newPlan} plan`);
         const updatedPlan = await this.tenantRepository.save(tenant);
-        return { message: "Tenant plan successfully upgraded", updatedPlan };
+        return { message: "Tenant plan successfully upgraded", updatedPlan, apikey: key.rawKey };
     }
 
     async downgradeTenantPlan(tenantId: number, newPlan: TenantPlan):
@@ -377,6 +402,6 @@ export class TenantService {
         };
     }
 
-    rotateWebhookSecret(tenantId: number) { }
+    async rotateWebhookSecret(tenantId: number) { }
     getTenantActivity(tenantId: number) { /*tenant event logs would be implemented here */ }
 }

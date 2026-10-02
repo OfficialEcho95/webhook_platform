@@ -1,108 +1,176 @@
+import { Processor, WorkerHost } from '@nestjs/bullmq';
 import { Injectable, Logger } from '@nestjs/common';
-import { WorkerHost } from '@nestjs/bullmq';
 import { Job } from 'bullmq';
-import axios from 'axios';
-import { DeliveryService } from '../deliveries/delivery.service';
-import { Delivery } from '../deliveries/delivery.entity';
-import { EventFailureService } from '../events/replayEvent.service';
+import { createHmac } from 'crypto';
+
+import { DeliveryService } from './delivery.service';
+import { DeliveryStatus } from './delivery.entity';
 
 @Injectable()
-export class DeliveryWorker extends WorkerHost {
-  private readonly logger = new Logger(DeliveryWorker.name);
+@Processor('delivery-queue')
+export class DeliveryProcessor extends WorkerHost {
+  private readonly logger = new Logger(DeliveryProcessor.name);
 
   constructor(
     private readonly deliveryService: DeliveryService,
-    private readonly failureService: EventFailureService,
   ) {
     super();
   }
 
-  async process(job: Job<{ deliveryId: number }>): Promise<void> {
+  async process(job: Job): Promise<void> {
+    this.logger.log(
+      `🔥 DeliveryProcessor received job ${job.id}`,
+    );
+
+    this.logger.log(
+      `Job data: ${JSON.stringify(job.data)}`,
+    );
+
     const { deliveryId } = job.data;
 
-    const delivery = await this.deliveryService.getById(deliveryId);
+    this.logger.log(
+      `Processing delivery ${deliveryId}`,
+    );
 
-    const { destination, event } = delivery;
+    const delivery =
+      await this.deliveryService.getById(deliveryId);
 
-    if (!destination || !event) {
+    const event = delivery.event;
+    const destination = delivery.destination;
+
+    // Already completed
+    if (
+      delivery.status === DeliveryStatus.SUCCESS ||
+      delivery.status === DeliveryStatus.DEAD_LETTER
+    ) {
       this.logger.warn(
-        `Delivery ${deliveryId} missing event or destination`,
+        `Skipping delivery ${delivery.id}; status=${delivery.status}`,
       );
       return;
     }
 
+    await this.deliveryService.markInProgress(
+      delivery.id,
+    );
+
+    const payload = {
+      id: event.id,
+      type: event.eventType,
+      createdAt: event.createdAt,
+      data: event.payload,
+      actorId: event.actorId,
+      metadata: event.metadata,
+      tenantId: event.tenantId,
+    };
+
+    const body = JSON.stringify(payload);
+
+    const timestamp = Date.now(); //so that we can verify the signature on the receiving end at this timestamp
+
+    const signedPayload =
+      `${timestamp}.${body}`;
+
+    const signature = createHmac(
+      'sha256',
+      destination.secret,
+    )
+      .update(signedPayload)
+      .digest('hex');
+
+    const controller = new AbortController();
+
+    const timeout = setTimeout(() => {
+      controller.abort();
+    }, 10_000);
+
     try {
-      /**
-       * 1. mark in progress
-       */
-      await this.deliveryService.markInProgress(deliveryId);
-
-      this.logger.log(
-        `Dispatching delivery ${deliveryId} → ${destination.url}`,
-      );
-
-      /**
-       * 2. execute webhook
-       */
-      const response = await axios.post(
+      const response = await fetch(
         destination.url,
         {
-          event: event.eventType,
-          payload: event.payload,
-          timestamp: event.createdAt,
-        },
-        {
-          timeout: 10000,
+          method: 'POST',
+          signal: controller.signal,
+
           headers: {
             'Content-Type': 'application/json',
-            ...(destination.secret
-              ? { 'X-Signature': destination.secret }
-              : {}),
+
+            'X-Webhook-Id':
+              String(event.id),
+
+            'X-Webhook-Event':
+              event.eventType,
+
+            'X-Webhook-Timestamp':
+              String(timestamp),
+
+            'X-Webhook-Signature':
+              `t=${timestamp},v1=${signature}`,
+
+            ...(destination.headers ?? {}),
           },
+
+          body,
         },
       );
 
-      /**
-       * 3. mark success
-       */
-      await this.deliveryService.markSuccess({
-        deliveryId,
-        responseStatus: response.status,
-        responseBody: JSON.stringify(response.data),
-      });
+      const responseBody =
+        await response.text();
 
-      this.logger.log(`Delivery ${deliveryId} succeeded`);
-    } catch (err: any) {
-      /**
-       * 4. mark delivery failure ONLY
-       * (retry logic stays inside DeliveryService + BullMQ)
-       */
-      await this.deliveryService.markFailure({
-        deliveryId,
-        errorMessage: err.message,
-        destination,
-      });
-
-      /**
-        *record EVENT-level failure ONLY if final failure
-        * (i.e. if we've exhausted all retries for this destination, then we consider 
-        * the EVENT delivery as failed and record it in the event_failures table)
-       */
-      if (delivery.attemptCount >= destination.maxRetries) {
-        await this.failureService.recordFailure({
-          eventId: event.id,
-          tenantId: event.tenantId,
-          eventType: event.eventType,
-          payload: event.payload,
-          reason: err.message,
-        });
+      if (!response.ok) {
+        throw new Error(
+          `HTTP ${response.status} - ${responseBody}`,
+        );
       }
 
-      this.logger.error(
-        `Delivery ${deliveryId} failed: ${err.message}`,
+      await this.deliveryService.markSuccess({
+        deliveryId: delivery.id,
+        responseStatus: response.status,
+        responseBody,
+      });
+
+      this.logger.log(
+        `Delivery ${delivery.id} succeeded`,
       );
 
-      throw err;
+    } catch (error: any) {
+
+      const attemptsMade =
+        job.attemptsMade + 1;
+
+      const maxAttempts =
+        Number(job.opts.attempts ?? 1);
+
+      await this.deliveryService.markFailure({
+        deliveryId: delivery.id,
+        errorMessage:
+          error?.message ?? 'Unknown delivery error',
+        attemptNumber: attemptsMade,
+        maxAttempts,
+      });
+
+      // this.logger.error(
+      //   `Delivery ${delivery.id} failed ` +
+      //   `(attempt ${attemptsMade}/${maxAttempts}): ` +
+      //   `${error?.message}`,
+      // );
+
+      this.logger.error(
+        `Delivery ${delivery.id} failed: ${error?.message}`,
+      );
+
+      this.logger.error(
+        `Error name: ${error?.name}`,
+      );
+
+      this.logger.error(
+        `Error cause: ${JSON.stringify(error?.cause)}`,
+      );
+
+      // BullMQ perform the retry.
+      throw error;
+
+
+    } finally {
+      clearTimeout(timeout);
     }
   }
 }

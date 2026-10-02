@@ -48,6 +48,30 @@ export class AuthService {
         return safeUser;
     }
 
+    async createSeedUser(
+        createUserDTO: CreateUserDto,
+        verified = true,
+    ) {
+        const existingUser = await this.userRepository.findOne({
+            where: { email: createUserDTO.email },
+        });
+
+        if (existingUser) {
+            throw new BadRequestException('Email already in use');
+        }
+
+        const newUser = this.userRepository.create({
+            ...createUserDTO,
+            isVerified: verified,
+            currentTenantId: undefined,
+        });
+
+        const savedUser = await this.userRepository.save(newUser);
+
+        const { password, ...safeUser } = savedUser;
+        return safeUser;
+    }
+
 
     async login(loginDTO: LoginDto) {
         const { login } = loginDTO;
@@ -67,12 +91,25 @@ export class AuthService {
         const { password: pwd, ...userWithoutPassword } = user;
 
         //background job to update last login time can be added here later
-        this.queueAuthentication.successfulLoginNotification(user.email);   
-        
+        this.queueAuthentication.successfulLoginNotification(user.email);
+
         return {
             user: userWithoutPassword,
             access_token: token
         };
+    }
+
+
+    //admin use
+    async changePassword(userId: number, newPassword: string) {
+        const user = await this.userRepository.findOne({ where: { id: userId } });
+        console.log('User found:', user);
+        if (!user) {
+            throw new NotFoundException('User not found');
+        }
+        user.password = newPassword; // Hashing is handled in the entity's BeforeInsert/BeforeUpdate hooks
+        await this.userRepository.save(user);
+        return { message: 'Password successfully changed' };
     }
 
 
@@ -111,7 +148,7 @@ export class AuthService {
 
             user.password = dto.newPassword;
             await this.userRepository.save(user);
-            this.queueAuthentication.queuePasswordReset(user.email, '');  
+            this.queueAuthentication.queuePasswordReset(user.email, '');
 
             return { message: 'Password successfully changed' };
         } catch {

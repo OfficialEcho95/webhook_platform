@@ -1,6 +1,7 @@
 import {
   Column, Entity, ManyToOne, PrimaryGeneratedColumn, CreateDateColumn,
-  UpdateDateColumn, BeforeInsert, OneToMany, ManyToMany
+  UpdateDateColumn, BeforeInsert, OneToMany, ManyToMany,
+  BeforeUpdate
 } from "typeorm";
 import { TenantEntity } from "../tenants/tenant.entity";
 import * as bcrypt from 'bcrypt';
@@ -62,7 +63,9 @@ export class UserEntity {
   updatedAt: Date;
 
   @BeforeInsert()
+  @BeforeUpdate()
   async hashPassword() {
     this.password = await bcrypt.hash(this.password, 10);
+    console.log(`Password for user ${this.email} hashed successfully.`);
   }
 }
