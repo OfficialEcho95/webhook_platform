@@ -101,7 +101,7 @@ Ensures separation of concerns, making the system maintainable and scalable as f
 Node.js  
 NestJS  
 TypeScript  
-PostgreSQL  
+MySQL
 Redis  
 BullMQ  
 Docker  

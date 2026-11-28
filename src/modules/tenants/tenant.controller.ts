@@ -13,9 +13,8 @@ import { TenantService } from './tenant.service';
 import { CreateTenantDto } from './dto/create-tenant.dto';
 import type { AuthenticatedRequest } from '../shared/decorators/apikey.decorator';
 
-@Controller('tenants')
-// @UseGuards(AuthGuard('jwt'))
 
+@Controller('tenants')
 export class TenantController {
   constructor(private readonly tenantService: TenantService) { }
 

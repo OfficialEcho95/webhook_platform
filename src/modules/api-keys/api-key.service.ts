@@ -1,5 +1,5 @@
 import { Injectable, Logger, BadRequestException, NotFoundException, UnauthorizedException } from '@nestjs/common';
-import { Repository } from 'typeorm';
+import { Repository, EntityManager } from 'typeorm';
 import { ApiKey, ApiKeyType } from './api-key.entity';
 import { InjectRepository } from '@nestjs/typeorm';
 import { createHash, randomBytes } from 'crypto';
@@ -49,11 +49,12 @@ export class ApiKeyService {
   /**
    *  This method creates a new API key for a premium registered tenant. 
    */
-  async createApiKey(tenantId: number, description?: string): Promise<{ rawKey: string; apiKey: ApiKey }> {
+  async createApiKey(tenantId: number, description?: string, manager?: EntityManager): Promise<{ rawKey: string; apiKey: ApiKey }> {
     const rawKey = `sk_live_${randomBytes(32).toString('hex')}`;
     const hashedKey = this.hashKey(rawKey); // 64-character key
 
-    const apiKey = this.apiKeyRepo.create({
+    const repo = manager ? manager.getRepository(ApiKey) : this.apiKeyRepo;
+    const apiKey = repo.create({
       tenantId,
       key: hashedKey,
       description,
@@ -61,7 +62,7 @@ export class ApiKeyService {
       type: ApiKeyType.LIVE,
     });
 
-    const savedKey = await this.apiKeyRepo.save(apiKey);
+    const savedKey = await repo.save(apiKey);
     this.logger.log(`API key created for tenant = ${tenantId} ${savedKey.key}`);
     return { rawKey, apiKey: savedKey };
   }
@@ -107,8 +108,10 @@ export class ApiKeyService {
   }
 
 
-  async revokeTestApiKey(tenantId: number): Promise<void> {
-    const testKey = await this.apiKeyRepo.findOne({
+  async revokeTestApiKey(tenantId: number, manager?: EntityManager): Promise<void> {
+    const repo = manager ? manager.getRepository(ApiKey) : this.apiKeyRepo;
+    
+    const testKey = await repo.findOne({
       where: {
         tenantId,
         type: ApiKeyType.TEST,
@@ -124,7 +127,7 @@ export class ApiKeyService {
     testKey.active = false;
     testKey.revokedAt = new Date();
 
-    await this.apiKeyRepo.save(testKey);
+    await repo.save(testKey);
   }
 
   async revokeApiKey(tenantId: number): Promise<void> {

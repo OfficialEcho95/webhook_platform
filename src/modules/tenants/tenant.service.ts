@@ -1,6 +1,6 @@
 import { TenantEntity } from "./tenant.entity";
 import { Injectable, NotFoundException, BadRequestException, Inject, ForbiddenException, UnauthorizedException } from "@nestjs/common";
-import { Repository } from "typeorm";
+import { EntityManager, Repository } from "typeorm";
 import { InjectRepository } from "@nestjs/typeorm";
 import { UserEntity } from "../users/user.entity";
 import { TenantPlan, TenantStatus } from "./tenant.entity";
@@ -15,7 +15,7 @@ import { ApiKeyService } from "../api-keys/api-key.service";
 
 
 /* 
-* NTS: for complete atomicity use datasource transactions but for
+* NTS: for complete atomicity(Idemptotency) use datasource transactions but for
 * now we will keep it simple and just use repository methods with the 
 * understanding that in a production environment, we would need to 
 * handle potential failures and rollbacks more robustly.
@@ -252,33 +252,57 @@ export class TenantService {
     }
 
     // the controller for this method is in the tenant subscription file
-    async upgradeTenantPlan(tenantId: number, newPlan: TenantPlan): Promise<{ message: string, updatedPlan: TenantEntity, apikey: any }> {
-        const tenant = await this.tenantRepository.findOne({ where: { id: tenantId } });
+    async upgradeTenantPlan(
+        manager: EntityManager,
+        tenantId: number,
+        newPlan: TenantPlan,
+    ): Promise<{ message: string; updatedPlan: TenantEntity; apikey: string }> {
+        // Fetch tenant within the transactional manager using pessimistic lock
+        const tenant = await manager.findOne(TenantEntity, {
+            where: { id: tenantId },
+            lock: { mode: "pessimistic_write" },
+        });
+
         if (!tenant) {
             throw new NotFoundException('Tenant not found');
         }
+
         if (tenant.plan === newPlan) {
             throw new BadRequestException('Tenant is already on this plan');
         }
-        if (tenant.plan === TenantPlan.ENTERPRISE ||
-            (tenant.plan === TenantPlan.PRO && newPlan === TenantPlan.FREE)) {
+
+        if (
+            tenant.plan === TenantPlan.ENTERPRISE ||
+            (tenant.plan === TenantPlan.PRO && newPlan === TenantPlan.FREE)
+        ) {
             throw new BadRequestException('Cannot downgrade from PRO or ENTERPRISE to FREE plan');
         }
-        tenant.plan = newPlan;
-        const now = new Date();
 
+        // 2. Update tenant plan and subscription dates
+        const now = new Date();
+        tenant.plan = newPlan;
         tenant.subscriptionDate = now;
 
-        tenant.subscriptionExpiry = new Date(now);
-        tenant.subscriptionExpiry.setFullYear(
-            tenant.subscriptionExpiry.getFullYear() + 1,
+        const expiry = new Date(now);
+        expiry.setFullYear(expiry.getFullYear() + 1);
+        tenant.subscriptionExpiry = expiry;
+
+        // 3. Save explicitly using the transactional manager (NOT this.tenantRepository)
+        const updatedPlan = await manager.save(TenantEntity, tenant);
+
+        // 4. Perform API key operations within the SAME transaction
+        await this.apikey.revokeTestApiKey(tenantId, manager);
+        const key = await this.apikey.createApiKey(
+            
+            tenant.id,
+            `API key for ${newPlan} plan`, manager,
         );
 
-        await this.apikey.revokeTestApiKey(tenantId);
-        // api key creation will be added here upon successful payment verification
-        const key = await this.apikey.createApiKey(tenant.id, `API key for ${newPlan} plan`);
-        const updatedPlan = await this.tenantRepository.save(tenant);
-        return { message: "Tenant plan successfully upgraded", updatedPlan, apikey: key.rawKey };
+        return {
+            message: "Tenant plan successfully upgraded",
+            updatedPlan,
+            apikey: key.rawKey,
+        };
     }
 
     async downgradeTenantPlan(tenantId: number, newPlan: TenantPlan):

@@ -44,7 +44,7 @@ export class DestinationService {
     return {
       secret: newSecret,
     }
-  }
+  } 
 
   async findActiveForEvent(
     tenantId: number,

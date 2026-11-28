@@ -1,11 +1,8 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { faker } from '@faker-js/faker';
-
+import { DataSource, EntityManager } from 'typeorm';
 import { TenantService } from 'src/modules/tenants/tenant.service';
-import {
-  TenantEntity,
-  TenantPlan,
-} from 'src/modules/tenants/tenant.entity';
+import {TenantEntity,TenantPlan} from 'src/modules/tenants/tenant.entity';
 import { UserEntity } from 'src/modules/users/user.entity';
 
 @Injectable()
@@ -14,6 +11,7 @@ export class TenantsSeeder {
 
   constructor(
     private readonly tenantService: TenantService,
+    private readonly dataSource: DataSource,
   ) {}
 
   async seed(users: UserEntity[]): Promise<TenantEntity[]> {
@@ -55,6 +53,7 @@ export class TenantsSeeder {
        */
       if (plan !== TenantPlan.FREE) {
         const result = await this.tenantService.upgradeTenantPlan(
+          this.dataSource.manager as EntityManager,
           tenant.id,
           plan,
         );

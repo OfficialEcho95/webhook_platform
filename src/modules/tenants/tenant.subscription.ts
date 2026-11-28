@@ -41,7 +41,7 @@ export class PaymentController {
    */
   @Post(":tenantId/upgrade")
   @UseGuards(AuthGuard("jwt")) // Must be authenticated to initiate upgrade
-  @SkipTenant() // Skip tenant guard for upgrade initiation
+  // @SkipTenant() // Skip tenant guard for upgrade initiation
   async initiateUpgrade(
     @Param("tenantId", ParseIntPipe) tenantId: number,
     @Body("plan") plan: TenantPlan,

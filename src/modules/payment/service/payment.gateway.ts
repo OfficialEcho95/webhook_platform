@@ -1,8 +1,9 @@
-import { Injectable, BadRequestException } from "@nestjs/common";
+import { Injectable, BadRequestException, InternalServerErrorException } from "@nestjs/common";
 import { ConfigService } from "@nestjs/config";
 import { HttpService } from "@nestjs/axios";
 import { firstValueFrom } from "rxjs";
 import { InjectRepository } from "@nestjs/typeorm";
+import { DataSource, MoreThan } from "typeorm";
 import { Repository } from "typeorm";
 import { PaymentEntity } from "../entity/payment.entity";
 import { TenantPlan } from "../../tenants/tenant.entity";
@@ -18,7 +19,6 @@ export class PaystackService {
         private readonly configService: ConfigService,
         @InjectRepository(PaymentEntity)
         private readonly paymentRepository: Repository<PaymentEntity>,
-        private readonly tenantService: TenantService,
     ) { }
 
     /** PLAN PRICING (kobo handled later) */
@@ -39,6 +39,29 @@ export class PaystackService {
         }
 
         const amount = this.planPricing[plan];
+        // idempotency
+        const fifteenMinutesAgo = new Date(Date.now() - 15 * 60 * 1000);
+        const existingPendingPayment = await this.paymentRepository.findOne({
+            where: {
+                tenantId,
+                plan,
+                verified: false,
+                createdAt: MoreThan(fifteenMinutesAgo),
+            },
+            order: { createdAt: "DESC" }
+        });
+
+        if (existingPendingPayment) {
+            return {
+                status: true,
+                message: "Reused active checkout session",
+                data: {
+                    // authorization_url: existingPendingPayment.authorizationUrl,
+                    reference: existingPendingPayment.reference,
+                },
+            };
+        }
+
         const reference = uuidv4();
 
         const payment = this.paymentRepository.create({
@@ -51,26 +74,32 @@ export class PaystackService {
             userId, // initiator of upgrade
         });
 
-        await this.paymentRepository.save(payment);
-
-        return this.initializePayment({
+        const paystackResponse = await this.initializePayment({
             amount,
             email,
             reference,
             metadata: {
                 tenantId,
                 plan,
-                paymentId: payment.id,
-            },
+                userId, // initiator of upgrade
+                paymentId: payment.id, // local payment record id
+            }
         });
-    }
+
+        await this.paymentRepository.save(payment);
+
+
+        return paystackResponse;
+    };
+
 
     private async initializePayment(payload: {
-        amount: number;
-        email: string;
-        reference: string;
-        metadata: Record<string, any>;
-    }) {
+    amount: number;
+    email: string;
+    reference: string;
+    metadata: Record<string, any>;
+}) {
+    try {
         const response = await firstValueFrom(
             this.httpService.post(
                 `${this.baseUrl}/transaction/initialize`,
@@ -90,64 +119,79 @@ export class PaystackService {
                 },
             ),
         );
-
         return response.data;
+    } catch (error) {
+        throw new InternalServerErrorException(error || 'Failed to initialize payment');
     }
+}
 
-      async verifyPayment(reference: string) {
-        const response = await firstValueFrom(
-          this.httpService.get(
-            `${this.baseUrl}/transaction/verify/${reference}`,
-            {
-              headers: {
-                Authorization: `Bearer ${this.configService.get<string>(
-                  "PAYSTACK_SECRET_KEY",
-                )}`,
-              },
-            },
-          ),
+    async verifyPayment(reference: string) {
+    let response: any;
+    try {
+         response = await firstValueFrom(
+            this.httpService.get(
+                `${this.baseUrl}/transaction/verify/${encodeURIComponent(reference)}`,
+                {
+                    headers: {
+                        Authorization: `Bearer ${this.configService.get<string>(
+                            "PAYSTACK_SECRET_KEY",
+                        )}`,
+                    },
+                },
+            ),
         );
         return response.data;
-      }
 
+    } catch (error) {
+        throw new BadRequestException(error || 'Payment verification failed');
+    }
+//     if (!paystackResponse.status || paystackResponse.data.status !== "success") {
+//         throw new BadRequestException("Payment not successful");
+//     }
 
+//     const QueryRunner = this.dataSource.createQueryRunner();
+//     await QueryRunner.connect();
+//     await QueryRunner.startTransaction();
 
-    // async verifyPayment(reference: string) {
-    //     // 1️⃣ Verify with Paystack
-    //     const response = await firstValueFrom(
-    //         this.httpService.get(`${this.baseUrl}/transaction/verify/${reference}`, {
-    //             headers: {
-    //                 Authorization: `Bearer ${this.configService.get<string>('PAYSTACK_SECRET_KEY')}`,
-    //             },
-    //         }),
-    //     );
+//     try {
+//         const payment = await QueryRunner.manager.findOne(PaymentEntity, {
+//             where: { reference },
+//             lock: { mode: "pessimistic_write" },
+//         })
 
-    //     const data = response.data;
+//         if (!payment) {
+//             throw new BadRequestException("Payment reference not found");
+//         }
+//         if (payment.verified) {
+//             await QueryRunner.rollbackTransaction();
+//             return {
+//                 status: true,
+//                 message: "Payment already verified",
+//                 data: paystackResponse.data,
+//             };
+//         }
+//         payment.verified = true;
+//         await QueryRunner.manager.save(payment);
 
-    //     // 2️⃣ Check if payment succeeded
-    //     if (data.status && data.data.status === 'success') {
-    //         // 3️⃣ Find the payment in your DB
-    //         const payment = await this.paymentRepository.findOne({
-    //             where: { reference },
-    //         });
+//         //upgrade tenant plan
+//         await this.tenantService.upgradeTenantPlan(
+//             QueryRunner.manager, 
+//             payment.tenantId,
+//             payment.plan
+//         );
+//         await QueryRunner.commitTransaction();
 
-    //         if (!payment) {
-    //             throw new Error('Payment not found in database');
-    //         }
-
-    //         if (!payment.verified) {
-    //             // 4️⃣ Mark as verified
-    //             payment.verified = true;
-    //             await this.paymentRepository.save(payment);
-
-    //             // 5️⃣ Upgrade tenant plan
-    //             await this.tenantService.upgradeTenantPlan(payment.tenantId, payment.plan);
-    //         }
-
-    //         return { verified: true, message: 'Payment verified and tenant upgraded' };
-    //     }
-
-    //     return { verified: false, message: 'Payment not successful yet' };
-    // }
-
+//         return {
+//             status: true,
+//             message: "Payment verified and tenant upgraded successfully",
+//             data: paystackResponse.data,
+//         };
+//     } catch (error) {
+//         await QueryRunner.rollbackTransaction();
+//         throw error;
+//     } finally {
+//         await QueryRunner.release();
+//     }
+// } 
+    }
 }

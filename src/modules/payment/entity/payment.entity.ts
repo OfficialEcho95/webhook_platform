@@ -7,6 +7,9 @@ export class PaymentEntity {
   @PrimaryGeneratedColumn()
   id: number;
 
+  // @Column({ nullable: true })
+  // authorizationUrl: string;
+
   @Column()
   tenantId: number;
 
